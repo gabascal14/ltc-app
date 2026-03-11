@@ -1,4 +1,5 @@
-import { useState, useEffect, useCallback } from "react";
+/* eslint-disable no-unused-vars */
+import { useState, useCallback } from "react";
 
 // ─── INITIAL DATA ────────────────────────────────────────────────────────────
 const INITIAL_COACHES = [
