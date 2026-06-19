@@ -1,74 +1,151 @@
 /* eslint-disable no-unused-vars */
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect } from "react";
+import { createClient } from "@supabase/supabase-js";
 
-const INITIAL_COACHES = [
-  { id: 1, name: "Admin LTC", email: "admin@ltc.mx", password: "ltc2025", role: "admin" },
-];
+const supabase = createClient(
+  process.env.REACT_APP_SUPABASE_URL,
+  process.env.REACT_APP_SUPABASE_ANON_KEY
+);
 
-const INITIAL_CATEGORIES = [
-  { id: 1, name: "Puntualidad",        type: "personal", defaultPts: 5,  active: true, emoji: "⏰" },
-  { id: 2, name: "Orden",              type: "personal", defaultPts: 3,  active: true, emoji: "📐" },
-  { id: 3, name: "Apuntes del curso",  type: "personal", defaultPts: 5,  active: true, emoji: "📓" },
-  { id: 4, name: "Actitud positiva",   type: "personal", defaultPts: 5,  active: true, emoji: "⭐" },
-  { id: 5, name: "Dinámica en equipo", type: "team",     defaultPts: 10, active: true, emoji: "🤝" },
-  { id: 6, name: "Deporte en equipo",  type: "team",     defaultPts: 10, active: true, emoji: "⚽" },
-  { id: 7, name: "Limpieza comedor",   type: "team",     defaultPts: 8,  active: true, emoji: "🧹" },
-  { id: 8, name: "Servicio acólitos",  type: "team",     defaultPts: 8,  active: true, emoji: "✝️" },
-];
+// ── DB (snake_case) → App (camelCase) ──────────────────────────────────────
+const toCoach       = r => ({ id: r.id, name: r.name, email: r.email, password: r.password, role: r.role });
+const toTeam        = r => ({ id: r.id, name: r.name, color: r.color, emoji: r.emoji, teamPoints: r.team_points });
+const toParticipant = r => ({ id: r.id, name: r.name, teamId: r.team_id, personalPoints: r.personal_points, bankBalance: r.bank_balance });
+const toCategory    = r => ({ id: r.id, name: r.name, type: r.type, defaultPts: r.default_pts, active: r.active, emoji: r.emoji });
+const toTx          = r => ({ id: r.id, type: r.type, participantId: r.participant_id, categoryId: r.category_id, teamId: r.team_id, amount: r.amount, coachId: r.coach_id, note: r.note || "", createdAt: r.created_at, corrected: r.corrected, correctionNote: r.correction_note, correctedBy: r.corrected_by });
 
 const useStore = () => {
-  const [coaches,      setCoaches]      = useState(INITIAL_COACHES);
+  const [coaches,      setCoaches]      = useState([]);
   const [teams,        setTeams]        = useState([]);
   const [participants, setParticipants] = useState([]);
-  const [categories,   setCategories]   = useState(INITIAL_CATEGORIES);
+  const [categories,   setCategories]   = useState([]);
   const [transactions, setTransactions] = useState([]);
+  const [loading,      setLoading]      = useState(true);
 
-  const addTransaction = useCallback((tx) => {
-    setTransactions(prev => [{ ...tx, id: Date.now(), createdAt: new Date() }, ...prev]);
+  // ── Carga inicial ──────────────────────────────────────────────────────────
+  useEffect(() => {
+    Promise.all([
+      supabase.from("coaches").select("*").order("id"),
+      supabase.from("teams").select("*").order("id"),
+      supabase.from("participants").select("*").order("id"),
+      supabase.from("categories").select("*").order("id"),
+      supabase.from("transactions").select("*").order("created_at", { ascending: false }),
+    ]).then(([c, t, p, cat, tx]) => {
+      setCoaches((c.data || []).map(toCoach));
+      setTeams((t.data || []).map(toTeam));
+      setParticipants((p.data || []).map(toParticipant));
+      setCategories((cat.data || []).map(toCategory));
+      setTransactions((tx.data || []).map(toTx));
+      setLoading(false);
+    });
   }, []);
 
-  const givePersonalPoints = useCallback((participantId, categoryId, amount, coachId, note = "") => {
-    setParticipants(prev => prev.map(p => p.id === participantId ? { ...p, personalPoints: p.personalPoints + amount } : p));
-    addTransaction({ type: "personal_points", participantId, categoryId, teamId: null, amount, coachId, note });
-  }, [addTransaction]);
+  // ── Tiempo real: todos los coaches ven los cambios al instante ─────────────
+  useEffect(() => {
+    const channel = supabase.channel("ltc-realtime")
+      .on("postgres_changes", { event: "*", schema: "public", table: "teams" }, async () => {
+        const { data } = await supabase.from("teams").select("*").order("id");
+        if (data) setTeams(data.map(toTeam));
+      })
+      .on("postgres_changes", { event: "*", schema: "public", table: "participants" }, async () => {
+        const { data } = await supabase.from("participants").select("*").order("id");
+        if (data) setParticipants(data.map(toParticipant));
+      })
+      .on("postgres_changes", { event: "*", schema: "public", table: "transactions" }, async () => {
+        const { data } = await supabase.from("transactions").select("*").order("created_at", { ascending: false });
+        if (data) setTransactions(data.map(toTx));
+      })
+      .on("postgres_changes", { event: "*", schema: "public", table: "categories" }, async () => {
+        const { data } = await supabase.from("categories").select("*").order("id");
+        if (data) setCategories(data.map(toCategory));
+      })
+      .on("postgres_changes", { event: "*", schema: "public", table: "coaches" }, async () => {
+        const { data } = await supabase.from("coaches").select("*").order("id");
+        if (data) setCoaches(data.map(toCoach));
+      })
+      .subscribe();
 
-  const giveTeamPoints = useCallback((teamId, categoryId, amount, coachId, note = "") => {
-    setTeams(prev => prev.map(t => t.id === teamId ? { ...t, teamPoints: t.teamPoints + amount } : t));
-    addTransaction({ type: "team_points", participantId: null, categoryId, teamId, amount, coachId, note });
-  }, [addTransaction]);
-
-  const depositBank = useCallback((participantId, amount, coachId) => {
-    setParticipants(prev => prev.map(p => p.id === participantId ? { ...p, bankBalance: p.bankBalance + amount } : p));
-    addTransaction({ type: "bank_deposit", participantId, categoryId: null, teamId: null, amount, coachId, note: "Depósito de billetes" });
-  }, [addTransaction]);
-
-  const correctTransaction = useCallback((txId, newAmount, coachId, reason) => {
-    setTransactions(prev => prev.map(tx => {
-      if (tx.id !== txId) return tx;
-      const diff = newAmount - tx.amount;
-      if (tx.type === "personal_points") setParticipants(ps => ps.map(p => p.id === tx.participantId ? { ...p, personalPoints: p.personalPoints + diff } : p));
-      else if (tx.type === "team_points") setTeams(ts => ts.map(t => t.id === tx.teamId ? { ...t, teamPoints: t.teamPoints + diff } : t));
-      return { ...tx, amount: newAmount, corrected: true, correctionNote: reason, correctedBy: coachId };
-    }));
+    return () => { supabase.removeChannel(channel); };
   }, []);
 
-  const addParticipant    = useCallback((name, teamId) => { setParticipants(prev => [...prev, { id: Date.now(), name: name.trim(), teamId: parseInt(teamId), personalPoints: 0, bankBalance: 0 }]); }, []);
-  const editParticipant   = useCallback((id, name, teamId) => { setParticipants(prev => prev.map(p => p.id === id ? { ...p, name: name.trim(), teamId: parseInt(teamId) } : p)); }, []);
-  const deleteParticipant = useCallback((id) => { setParticipants(prev => prev.filter(p => p.id !== id)); }, []);
+  // ── Puntos personales ──────────────────────────────────────────────────────
+  const givePersonalPoints = useCallback(async (participantId, categoryId, amount, coachId, note = "") => {
+    const p = participants.find(x => x.id === participantId);
+    if (!p) return;
+    setParticipants(prev => prev.map(x => x.id === participantId ? { ...x, personalPoints: x.personalPoints + amount } : x));
+    await Promise.all([
+      supabase.from("participants").update({ personal_points: p.personalPoints + amount }).eq("id", participantId),
+      supabase.from("transactions").insert({ type: "personal_points", participant_id: participantId, category_id: categoryId, amount, coach_id: coachId, note }),
+    ]);
+  }, [participants]);
 
-  const addTeam    = useCallback((name, color, emoji) => { setTeams(prev => [...prev, { id: Date.now(), name: name.trim(), color, emoji, teamPoints: 0 }]); }, []);
-  const editTeam   = useCallback((id, name, color, emoji) => { setTeams(prev => prev.map(t => t.id === id ? { ...t, name: name.trim(), color, emoji } : t)); }, []);
-  const deleteTeam = useCallback((id) => { setTeams(prev => prev.filter(t => t.id !== id)); setParticipants(prev => prev.map(p => p.teamId === id ? { ...p, teamId: null } : p)); }, []);
+  // ── Puntos de equipo ───────────────────────────────────────────────────────
+  const giveTeamPoints = useCallback(async (teamId, categoryId, amount, coachId, note = "") => {
+    const t = teams.find(x => x.id === teamId);
+    if (!t) return;
+    setTeams(prev => prev.map(x => x.id === teamId ? { ...x, teamPoints: x.teamPoints + amount } : x));
+    await Promise.all([
+      supabase.from("teams").update({ team_points: t.teamPoints + amount }).eq("id", teamId),
+      supabase.from("transactions").insert({ type: "team_points", team_id: teamId, category_id: categoryId, amount, coach_id: coachId, note }),
+    ]);
+  }, [teams]);
 
-  const addCoach    = useCallback((name, email, password, role) => { setCoaches(prev => [...prev, { id: Date.now(), name: name.trim(), email: email.trim(), password, role }]); }, []);
-  const editCoach   = useCallback((id, name, email, password, role) => { setCoaches(prev => prev.map(c => c.id === id ? { ...c, name, email, password, role } : c)); }, []);
-  const deleteCoach = useCallback((id) => { setCoaches(prev => prev.filter(c => c.id !== id)); }, []);
+  // ── Banco ──────────────────────────────────────────────────────────────────
+  const depositBank = useCallback(async (participantId, amount, coachId) => {
+    const p = participants.find(x => x.id === participantId);
+    if (!p) return;
+    setParticipants(prev => prev.map(x => x.id === participantId ? { ...x, bankBalance: x.bankBalance + amount } : x));
+    await Promise.all([
+      supabase.from("participants").update({ bank_balance: p.bankBalance + amount }).eq("id", participantId),
+      supabase.from("transactions").insert({ type: "bank_deposit", participant_id: participantId, amount, coach_id: coachId, note: "Depósito de billetes" }),
+    ]);
+  }, [participants]);
 
-  const addCategory    = useCallback((name, type, defaultPts, emoji) => { setCategories(prev => [...prev, { id: Date.now(), name: name.trim(), type, defaultPts: parseInt(defaultPts), active: true, emoji }]); }, []);
-  const toggleCategory = useCallback((id) => { setCategories(prev => prev.map(c => c.id === id ? { ...c, active: !c.active } : c)); }, []);
-  const deleteCategory = useCallback((id) => { setCategories(prev => prev.filter(c => c.id !== id)); }, []);
+  // ── Corrección de movimiento (solo admin) ──────────────────────────────────
+  const correctTransaction = useCallback(async (txId, newAmount, coachId, reason) => {
+    const tx = transactions.find(x => x.id === txId);
+    if (!tx) return;
+    const diff = newAmount - tx.amount;
+    const ops = [
+      supabase.from("transactions").update({ amount: newAmount, corrected: true, correction_note: reason, corrected_by: coachId }).eq("id", txId),
+    ];
+    if (tx.type === "personal_points" && tx.participantId) {
+      const p = participants.find(x => x.id === tx.participantId);
+      if (p) {
+        setParticipants(prev => prev.map(x => x.id === tx.participantId ? { ...x, personalPoints: x.personalPoints + diff } : x));
+        ops.push(supabase.from("participants").update({ personal_points: p.personalPoints + diff }).eq("id", tx.participantId));
+      }
+    } else if (tx.type === "team_points" && tx.teamId) {
+      const t = teams.find(x => x.id === tx.teamId);
+      if (t) {
+        setTeams(prev => prev.map(x => x.id === tx.teamId ? { ...x, teamPoints: x.teamPoints + diff } : x));
+        ops.push(supabase.from("teams").update({ team_points: t.teamPoints + diff }).eq("id", tx.teamId));
+      }
+    }
+    await Promise.all(ops);
+  }, [transactions, participants, teams]);
 
-  return { coaches, teams, participants, categories, transactions, givePersonalPoints, giveTeamPoints, depositBank, correctTransaction, addParticipant, editParticipant, deleteParticipant, addTeam, editTeam, deleteTeam, addCoach, editCoach, deleteCoach, addCategory, toggleCategory, deleteCategory };
+  // ── CRUD Participantes ─────────────────────────────────────────────────────
+  const addParticipant    = useCallback(async (name, teamId) => { await supabase.from("participants").insert({ name: name.trim(), team_id: parseInt(teamId), personal_points: 0, bank_balance: 0 }); }, []);
+  const editParticipant   = useCallback(async (id, name, teamId) => { await supabase.from("participants").update({ name: name.trim(), team_id: parseInt(teamId) }).eq("id", id); }, []);
+  const deleteParticipant = useCallback(async (id) => { await supabase.from("participants").delete().eq("id", id); }, []);
+
+  // ── CRUD Equipos ───────────────────────────────────────────────────────────
+  const addTeam    = useCallback(async (name, color, emoji) => { await supabase.from("teams").insert({ name: name.trim(), color, emoji, team_points: 0 }); }, []);
+  const editTeam   = useCallback(async (id, name, color, emoji) => { await supabase.from("teams").update({ name: name.trim(), color, emoji }).eq("id", id); }, []);
+  const deleteTeam = useCallback(async (id) => { await supabase.from("teams").delete().eq("id", id); }, []);
+
+  // ── CRUD Coaches ───────────────────────────────────────────────────────────
+  const addCoach    = useCallback(async (name, email, password, role) => { await supabase.from("coaches").insert({ name: name.trim(), email: email.trim(), password, role }); }, []);
+  const editCoach   = useCallback(async (id, name, email, password, role) => { await supabase.from("coaches").update({ name, email, password, role }).eq("id", id); }, []);
+  const deleteCoach = useCallback(async (id) => { await supabase.from("coaches").delete().eq("id", id); }, []);
+
+  // ── CRUD Categorías ────────────────────────────────────────────────────────
+  const addCategory    = useCallback(async (name, type, defaultPts, emoji) => { await supabase.from("categories").insert({ name: name.trim(), type, default_pts: parseInt(defaultPts), active: true, emoji }); }, []);
+  const toggleCategory = useCallback(async (id) => { const cat = categories.find(c => c.id === id); if (!cat) return; await supabase.from("categories").update({ active: !cat.active }).eq("id", id); }, [categories]);
+  const deleteCategory = useCallback(async (id) => { await supabase.from("categories").delete().eq("id", id); }, []);
+
+  return { loading, coaches, teams, participants, categories, transactions, givePersonalPoints, giveTeamPoints, depositBank, correctTransaction, addParticipant, editParticipant, deleteParticipant, addTeam, editTeam, deleteTeam, addCoach, editCoach, deleteCoach, addCategory, toggleCategory, deleteCategory };
 };
 
 const css = `
@@ -185,6 +262,8 @@ const css = `
   .balance-val { font-family:var(--font-head); font-size:42px; font-weight:800; color:var(--accent); }
   .cat-toggle { background:var(--bg3); border:1px solid var(--border); border-radius:8px; padding:5px 10px; font-size:12px; cursor:pointer; color:var(--muted); font-family:var(--font-body); }
   .cat-toggle.on { background:#2ECC7120; border-color:var(--success); color:var(--success); }
+  .spinner { width:32px; height:32px; border:3px solid var(--border); border-top-color:var(--accent); border-radius:50%; animation:spin 0.8s linear infinite; margin:0 auto 16px; }
+  @keyframes spin { to{transform:rotate(360deg)} }
 `;
 
 const getInitials = name => name ? name.split(" ").map(w=>w[0]).join("").slice(0,2).toUpperCase() : "?";
@@ -711,6 +790,17 @@ export default function LTCApp() {
   const handleGivePersonal=(participantId,categoryId,amount,note)=>{store.givePersonalPoints(participantId,categoryId,amount,coach.id,note);const p=store.participants.find(x=>x.id===participantId);const c=store.categories.find(x=>x.id===categoryId);showToast(`${c?.emoji} +${amount} a ${p?.name.split(" ")[0]}`);};
   const handleGiveTeam=(teamId,categoryId,amount,note)=>{store.giveTeamPoints(teamId,categoryId,amount,coach.id,note);const t=store.teams.find(x=>x.id===teamId);const c=store.categories.find(x=>x.id===categoryId);showToast(`${c?.emoji} +${amount} al equipo ${t?.name}`);};
   const handleDeposit=(participantId,amount)=>{store.depositBank(participantId,amount,coach.id);const p=store.participants.find(x=>x.id===participantId);showToast(`🏦 ${amount} billetes → ${p?.name.split(" ")[0]}`);};
+
+  if(store.loading) return (
+    <><style>{css}</style>
+    <div className="login-wrap">
+      <div className="login-bg"/>
+      <div className="login-logo">LTC</div>
+      <div className="spinner"/>
+      <div className="login-sub" style={{marginBottom:0}}>Conectando...</div>
+    </div></>
+  );
+
   if(!coach) return(<><style>{css}</style><Login coaches={store.coaches} onLogin={setCoach}/></>);
   const navItems=[{key:"dashboard",icon:"⚡",label:"Inicio"},{key:"rankings",icon:"🏆",label:"Ranking"},{key:"participantes",icon:"👤",label:"Alumnos"},{key:"equipos",icon:"🛡️",label:"Equipos"},{key:"historial",icon:"📋",label:"Historial"},{key:"admin",icon:"⚙️",label:"Admin"}];
   return (
